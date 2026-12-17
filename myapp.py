@@ -1,3 +1,7 @@
+import json
+import os
+from pathlib import Path
+
 import streamlit as st
 
 # 1. إعداد الصفحة والستايل والاسم المعتمد
@@ -21,6 +25,10 @@ st.markdown("""
     .stTabs [data-baseweb="tab"] { background: rgba(255, 255, 255, 0.05) !important; border-radius: 12px !important; color: #bbbbbb !important; padding: 10px 20px !important; }
     .stTabs [aria-selected="true"] { background: #5d3fd3 !important; color: white !important; border: 1px solid #ff007f !important; }
     
+    .stButton button, .stDownloadButton button, .stFormSubmitButton button { background: rgba(255,255,255,0.12) !important; border: 1px solid rgba(255,255,255,0.35) !important; color: #ffffff !important; }
+    [data-testid="stAlert"] p { color: #14213d !important; font-weight: 600; }
+    [data-testid="stFileUploaderDropzone"] * { color: #14213d !important; }
+
     .footer { text-align: center; padding: 20px; color: rgba(255,255,255,0.6); margin-top: 50px; font-size: 14px; }
     </style>
     """, unsafe_allow_html=True)
@@ -53,8 +61,56 @@ def get_delta_feedback(gpa_val):
 
 # ---------------------------------------------------------
 
+# البيانات بتتحفظ في ملف جنب البرنامج، فمش بتضيع لما الصفحة تتحدث أو البرنامج يتقفل
+DATA_FILE = Path(__file__).resolve().parent / "tracker_data.json"
+# على الإنترنت كل الزوار على نفس السيرفر، فمش بنحفظ ملف هناك: كل واحد بياناته في جلسته وبينزّل نسخته
+ONLINE = Path("/mount/src").exists() or os.environ.get("TRACKER_ONLINE") == "1"
+EMPTY = {"courses": [], "old_cgpa": 0.0, "old_hrs": 0}
+
+
+def clean_data(raw):
+    """Keep only well-formed values, so a damaged or foreign file cannot break the app."""
+    data = dict(EMPTY, courses=[])
+    if not isinstance(raw, dict):
+        raise ValueError("not a tracker file")
+    for c in raw.get("courses", []):
+        item = {"name": str(c["name"]), "hrs": int(c["hrs"]), "m_max": int(c["m_max"]),
+                "cl_max": int(c["cl_max"]), "f_m": int(c["f_m"])}
+        item["total"] = item["m_max"] + item["cl_max"] + item["f_m"]
+        item["m_got"] = min(float(c.get("m_got", 0)), item["m_max"])
+        item["cl_got"] = min(float(c.get("cl_got", 0)), item["cl_max"])
+        data["courses"].append(item)
+    data["old_cgpa"] = min(max(float(raw.get("old_cgpa", 0)), 0.0), 4.0)
+    data["old_hrs"] = max(int(raw.get("old_hrs", 0)), 0)
+    return data
+
+
+def load_data():
+    if ONLINE or not DATA_FILE.exists():
+        return dict(EMPTY, courses=[])
+    try:
+        return clean_data(json.loads(DATA_FILE.read_text(encoding="utf-8")))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        DATA_FILE.replace(DATA_FILE.with_suffix(".damaged.json"))
+        st.warning("The saved file could not be read. A copy was kept as tracker_data.damaged.json.")
+        return dict(EMPTY, courses=[])
+
+
+def as_text():
+    return json.dumps({k: st.session_state[k] for k in EMPTY}, ensure_ascii=False, indent=2)
+
+
+def save_data():
+    if ONLINE:
+        return
+    tmp = DATA_FILE.with_suffix(".tmp")
+    tmp.write_text(as_text(), encoding="utf-8")
+    tmp.replace(DATA_FILE)
+
+
 if "courses" not in st.session_state:
-    st.session_state.courses = []
+    for key, value in load_data().items():
+        st.session_state[key] = value
 
 st.title("🚀 MY ACADEMIC TRACKER")
 
@@ -69,18 +125,50 @@ with tab1:
         hrs = col_h.number_input("Credit Hours", min_value=1, max_value=5, value=3)
         
         c1, c2, c3 = st.columns(3)
-        m_max = c1.number_input("Midterm Max", value=20)
-        cl_max = c2.number_input("Classwork Max", value=40)
-        f_max = c3.number_input("Final Max", value=60)
+        m_max = c1.number_input("Midterm Max", min_value=0, value=20)
+        cl_max = c2.number_input("Classwork Max", min_value=0, value=20)
+        f_max = c3.number_input("Final Max", min_value=1, value=60)
         
         if st.form_submit_button("REGISTER COURSE"):
-            if name:
+            name = name.strip()
+            if not name:
+                st.error("Write the course name first.")
+            elif any(c["name"].lower() == name.lower() for c in st.session_state.courses):
+                st.error(f"{name} is already in your list.")
+            else:
                 st.session_state.courses.append({
-                    "name": name, "hrs": hrs, 
-                    "total": m_max+cl_max+f_max, 
-                    "f_m": f_max, "m_max": m_max, "cl_max": cl_max
+                    "name": name, "hrs": hrs,
+                    "total": m_max+cl_max+f_max,
+                    "f_m": f_max, "m_max": m_max, "cl_max": cl_max,
+                    "m_got": 0.0, "cl_got": 0.0
                 })
+                save_data()
                 st.success(f"Successfully Added: {name}")
+
+    for i, c in enumerate(st.session_state.courses):
+        left, right = st.columns([5, 1])
+        left.write(f"**{c['name']}** | {c['hrs']} credits | total {c['total']}")
+        if right.button("Remove", key=f"rm_{c['name']}"):
+            st.session_state.courses.pop(i)
+            save_data()
+            st.rerun()
+
+    if ONLINE:
+        st.info("Your data stays in this tab only. Download a backup before you close it.")
+
+    with st.expander("Backup"):
+        st.download_button("Download my data", as_text(), "tracker_backup.json", "application/json")
+        backup = st.file_uploader("Restore from a backup", type="json")
+        if backup is not None and st.button("Replace my data with this backup"):
+            try:
+                restored = clean_data(json.loads(backup.getvalue().decode("utf-8")))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                st.error("This file is not a tracker backup. Nothing was changed.")
+            else:
+                for key, value in restored.items():
+                    st.session_state[key] = value
+                save_data()
+                st.rerun()
 
 # --- الصفحة الثانية: تارجت أناليزر (حساب الفاينال بناءً على لائحة الدلتا) ---
 with tab2:
@@ -92,8 +180,11 @@ with tab2:
         cd = next(i for i in st.session_state.courses if i["name"] == sel)
         
         col_in1, col_in2 = st.columns(2)
-        m_got = col_in1.number_input(f"Your Midterm Score (Max {cd['m_max']})", min_value=0.0, max_value=float(cd['m_max']))
-        cl_got = col_in2.number_input(f"Your Classwork Score (Max {cd['cl_max']})", min_value=0.0, max_value=float(cd['cl_max']))
+        m_got = col_in1.number_input(f"Your Midterm Score (Max {cd['m_max']})", min_value=0.0, max_value=float(cd['m_max']), value=float(cd['m_got']), key=f"m_{sel}")
+        cl_got = col_in2.number_input(f"Your Classwork Score (Max {cd['cl_max']})", min_value=0.0, max_value=float(cd['cl_max']), value=float(cd['cl_got']), key=f"cl_{sel}")
+        if (m_got, cl_got) != (cd["m_got"], cd["cl_got"]):
+            cd["m_got"], cd["cl_got"] = m_got, cl_got
+            save_data()
         
         target_g = st.selectbox("Your Goal Grade (Delta Scale)", list(DELTA_THRESHOLDS.keys()))
         
@@ -126,8 +217,11 @@ with tab3:
 with tab4:
     st.subheader("Step 4: Cumulative GPA Tracker")
     colA, colB = st.columns(2)
-    old_cgpa = colA.number_input("Previous CGPA", format="%.2f", min_value=0.0, max_value=4.0)
-    old_hrs = colB.number_input("Total Previous Credit Hours", min_value=0)
+    old_cgpa = colA.number_input("Previous CGPA", format="%.2f", min_value=0.0, max_value=4.0, value=float(st.session_state.old_cgpa))
+    old_hrs = colB.number_input("Total Previous Credit Hours", min_value=0, value=int(st.session_state.old_hrs))
+    if (old_cgpa, old_hrs) != (st.session_state.old_cgpa, st.session_state.old_hrs):
+        st.session_state.old_cgpa, st.session_state.old_hrs = old_cgpa, old_hrs
+        save_data()
     cur_gpa_c = colA.number_input("Current Term GPA", format="%.2f", min_value=0.0, max_value=4.0)
     cur_hrs_c = colB.number_input("Current Term Credit Hours", min_value=0)
     

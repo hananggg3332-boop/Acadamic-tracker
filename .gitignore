@@ -1,0 +1,5 @@
+tracker_data*.json
+tracker_data.tmp
+.venv*/
+__pycache__/
+PROJECT_STATUS.md
