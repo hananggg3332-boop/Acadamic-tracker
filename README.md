@@ -1,6 +1,6 @@
 # Academic Tracker
 
-**Try it online:** https://acadamic-tracker-f4ecgork5wiykkzttqkmgu.streamlit.app
+**Try it online:** https://acadamic-tracker-f4ecgork5wiykkzttqkmgu.streamlit.app ([العربية](https://acadamic-tracker-f4ecgork5wiykkzttqkmgu.streamlit.app/?lang=ar))
 
 A Streamlit app for students: save your courses, work out the final exam mark you need, and calculate your cumulative GPA.
 
