@@ -1,5 +1,7 @@
 # Academic Tracker
 
+**Try it online:** https://acadamic-tracker-f4ecgork5wiykkzttqkmgu.streamlit.app
+
 A Streamlit app for students: save your courses, work out the final exam mark you need, and calculate your cumulative GPA.
 
 ![Course list](screenshots/courses.png)
